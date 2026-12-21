@@ -1,0 +1,16 @@
+# Source files are relative to this catalog and shipped with the PoC.
+operations:
+  - source: upstream/location-retrieval.yaml
+    operationId: retrieveLocation
+    tool: get_location
+    grant: location
+    constraint: >-
+      Use only to find hotels near the user's current location when the search requires it.
+      Do not retrieve location to complete a booking or when a destination alone is sufficient.
+  - source: upstream/kyc-fill-in.yaml
+    operationId: KYC_Fill-in
+    tool: get_kyc
+    grant: kyc
+    constraint: >-
+      Use only after the user explicitly confirms booking a specific hotel and asks to use
+      subscriber information or the booking requires it. Do not use while exploring candidates.
