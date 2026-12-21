@@ -17,6 +17,44 @@ from gateway.mock import app as network_api
 
 
 class McpTests(unittest.IsolatedAsyncioTestCase):
+    async def test_token_bound_schema_and_forwarding_keep_both_wire_bodies(self):
+        from gateway.catalog import build
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            "os.environ", {"POC_DB": str(Path(tmp) / "token.sqlite")}
+        ):
+            init_db()
+            gateway = OpenGateway(name="test", stateless_http=True, json_response=True)
+            app = gateway.streamable_http_app()
+            cfg = {"scopes":["location","kyc"], "description":"standard", "resolved_tools":defaults()["tools"]}
+            with connection() as db:
+                db.execute("INSERT INTO runs(id,source,case_id,rep,config,plan,status,created_at) "
+                           "VALUES ('demo','chat','',1,?,'[]','ready','test')", (dump(cfg),))
+            headers = {"x-poc-run":"demo","x-poc-turn":"1"}
+            def mock_client(**kwargs):
+                return httpx.AsyncClient(transport=httpx.ASGITransport(app=network_api), **kwargs)
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),headers=headers) as client:
+                    async with streamable_http_client("http://127.0.0.1:8101/mcp",http_client=client) as (r,w,_):
+                        async with ClientSession(r,w) as peer:
+                            await peer.initialize()
+                            schemas={t.name:t.inputSchema for t in (await peer.list_tools()).tools}
+                            self.assertEqual(set(schemas["get_location"]["properties"]),{"maxAge","maxSurface"})
+                            self.assertEqual(schemas["get_kyc"]["properties"],{})
+                            self.assertIn("device",build()[1]["get_location"].input_schema["properties"])
+                            with patch("gateway.mcp_server.AsyncClient",mock_client):
+                                for name,args in [("get_location",{"device":{"phoneNumber":"+12025550100"},"maxAge":0}),
+                                                  ("get_kyc",{"phoneNumber":"+12025550100"})]:
+                                    result=await peer.call_tool(name,args,meta={"pocCallId":name})
+                                    self.assertFalse(result.isError, result.content)
+            with connection() as db:
+                rows = db.execute("SELECT data FROM events WHERE layer='network' ORDER BY id").fetchall()
+                self.assertEqual([json.loads(json.loads(r[0])["request_body"]) for r in rows],[{"maxAge":0},{}])
+                original=[json.loads(r[0])["arguments"] for r in db.execute(
+                    "SELECT data FROM events WHERE layer='mcp' AND kind='call' ORDER BY id")]
+                self.assertIn("device", original[0])
+                self.assertIn("phoneNumber", original[1])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='subject_from_token'").fetchone()[0],2)
+
     async def test_concurrent_experiments_are_isolated(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             "os.environ", {"POC_DB": str(Path(tmp) / "mcp.sqlite")}

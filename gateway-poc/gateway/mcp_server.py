@@ -20,8 +20,19 @@ class OpenGateway(ToolGateway):
         scopes = frozenset(filter(None, cfg.get("scopes", [])))
         if not scopes.issubset(GRANTS) or variant not in ("standard", "constrained", "conservative", "proactive"):
             raise ValueError("Invalid Open Gateway grant or description variant")
-        return {op.name: Tool(name=op.name, description=op.text(variant), inputSchema=op.input_schema)
+        return {op.name: Tool(name=op.name, description=op.text(variant), inputSchema=op.subscriber_schema)
                 for op in OPERATIONS.values() if op.grant in scopes}
+
+    def api_arguments(self, name, arguments, schema, run, turn, details):
+        # All local bearer tokens refer to this one synthetic subscriber.
+        # Keep custom schemas and saved v3 experiments reproducible.
+        key = "device" if name == "get_location" else "phoneNumber"
+        if schema != OPERATIONS[name].subscriber_schema or key not in arguments:
+            return arguments
+        from common.store import record
+        record(run, turn, self.audit_layer, "subject_from_token",
+               {**details, "omitted": key, "reason": "token identifies the synthetic subscriber"})
+        return {k: v for k, v in arguments.items() if k != key}
 
     def api_route(self, name, cfg):
         op = OPERATIONS[name]

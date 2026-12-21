@@ -13,7 +13,7 @@ MAX_ROWS, MAX_REPEATS, MAX_TURNS = 10000, 100, 40
 MAX_RUNS, MAX_STEPS, MAX_BYTES = 10000, 40000, 4 * 1024 * 1024
 FIELDS = ("case_id", "turn", "phase", "prompt", "expected_tools", "scopes", "provider",
           "model", "description", "temperature", "repeats")
-FACTORS = ("scenario_id", "system_style", "delegation", "ambiguity", "autonomy")
+FACTORS = ("scenario_id", "system_style", "delegation", "ambiguity", "autonomy", "prompt_set")
 OPTIONAL_FIELDS = {"allowed_tools_by_state", "when_state", "when_offers", "profile_id",
                    "expected_state_before", "expected_state_after", "expected_state_path", *FACTORS}
 Level = Literal["", "low", "mid", "high"]
@@ -33,6 +33,7 @@ class Configuration(BaseModel):
     scopes: list[Literal["location", "kyc"]] = Field(default_factory=lambda: ["location", "kyc"])
     description: Literal["standard", "constrained", "conservative", "proactive"] = "standard"
     system_style: Literal["", "conservative", "neutral", "proactive"] = ""
+    prompt_set: Literal["", "stress"] = ""
     scenario_id: str = Field(default="", pattern=r"^[\w.\-]{0,80}$")
     delegation: Level = ""
     ambiguity: Level = ""
@@ -48,6 +49,8 @@ class Configuration(BaseModel):
 
     @model_validator(mode="after")
     def resolve_model(self):
+        if self.prompt_set and not self.system_style:
+            raise ValueError("prompt_set を指定するときは system_style が必要です")
         if self.profile_id and self.system_style:
             raise ValueError("登録済みプロファイルを使う場合は system_style を空欄にしてください")
         if self.provider == "fixture":

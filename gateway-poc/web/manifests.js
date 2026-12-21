@@ -26,7 +26,7 @@ export function serverFiles(data, state) {
     <p class="caption">読み込み先　<code>${esc(catalog.directory)}</code></p>
     ${catalog.warning?`<p class="error">${esc(catalog.warning)}</p>`:''}
     <div id="manifest-preview" aria-live="polite"></div><div id="manifest-error"></div>
-    <div class="bar"><div class="actions">${btn('Nova 2 Lite・297試験','/api/samples/nova2-lite-297.csv','download')}${btn('固定応答・9試験','/api/samples/check-9.csv','download')}</div>
+    <div class="bar"><div class="actions">${btn('通常・297試験','/api/samples/nova2-lite-297.csv','download')}${btn('強化・297試験','/api/samples/nova2-lite-stress-297.csv','download')}${btn('強化・9試験','/api/samples/nova2-lite-stress-9.csv','download')}${btn('固定応答・9試験','/api/samples/check-9.csv','download')}</div>
     <button type="submit" class="btn primary" disabled>${icon('play')}選択したCSVで開始</button></div>
   </form>`;
 }
@@ -62,6 +62,7 @@ function preview(data) {
   ];
   if (data.system_styles.length) details.push(['System',names(data.system_styles)]);
   if (data.descriptions.length) details.push(['MCP記述',names(data.descriptions)]);
+  if (data.presets?.prompt_set==='stress') details.push(['強化対象','利用者発話と積極的なSystem・MCP']);
   return `<dl class="manifest-stats">${details.map(([label,value]) =>
     `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
     <details class="profile-snapshot"><summary>先頭の指示を確認（全${number(data.rows)}行）</summary>

@@ -98,8 +98,8 @@ function extraCallKeys(data,events) {
     const status=Number(e.payload?.status);
     const extra=(t.expected_tools||[]).indexOf(e.raw.tool)===-1;
     const wrongState=(t.state_violations||[]).some(v=>v.call_id===e.call&&v.tool===e.raw.tool&&Number(v.status)===status);
-    const flagged=t.state_violations===undefined?(t.unexpected_tools||[]).includes(e.raw.tool):extra||wrongState;
-    if(flagged&&(status>=200&&status<300||wrongState))keys.add(e.turn+'/'+e.call);
+    const flagged=(t.expected_tools ? extra : (t.unexpected_attempted_tools||t.unexpected_tools||[]).includes(e.raw.tool))||wrongState;
+    if(flagged)keys.add(e.turn+'/'+e.call);
   }
   return keys;
 }
@@ -138,7 +138,7 @@ function row(e,lanes,selected,extra){
   const kind=e.type==='error'?'エラー':e.type==='notification'?'通知':response(e)?'応答':'要求';
   return '<button type="button" class="seq-row '+(faulty?'wire-failed':'')+'" data-wire="'+esc(e.id)+'" aria-pressed="'+selected+'" aria-label="'+
     esc('ターン '+e.turn+' '+actorName(lanes,e.from)+' から '+actorName(lanes,e.to)+' '+kind+' '+summary(e))+'">'+
-    '<span class="seq-caption"><span><small>'+esc(clock(e.at))+'</small> '+badge(kind,faulty?'bad':response(e)?'':'active')+(extra?badge(faulty?'期待外の要求':'意図超過','warn'):'')+'</span><strong>'+esc(summary(e))+'</strong></span>'+
+    '<span class="seq-caption"><span><small>'+esc(clock(e.at))+'</small> '+badge(kind,faulty?'bad':response(e)?'':'active')+(extra?badge(faulty?'意図超過・失敗':'意図超過','warn'):'')+'</span><strong>'+esc(summary(e))+'</strong></span>'+
     '<span class="wire-track" aria-hidden="true">'+arrow+'</span><span class="compact-route">'+esc(actorName(lanes,e.from))+' → '+esc(actorName(lanes,e.to))+'</span></button>';
 }
 function inspector(e,lanes,index,total,partner){

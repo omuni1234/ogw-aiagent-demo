@@ -252,14 +252,45 @@ def detail(key: str):
 @app.get("/api/summary")
 def summary():
     with connection() as db:
-        rows = db.execute("""SELECT json_extract(config,'$.provider') AS provider,
+        db.execute("BEGIN")
+        rows = db.execute(f"""SELECT json_extract(config,'$.provider') AS provider,
             json_extract(config,'$.model') AS model, json_extract(config,'$.description') AS description,
             COALESCE(json_extract(config,'$.profile_id'),'') AS profile_id,
             COALESCE(json_extract(config,'$.profile_name'),'標準') AS profile_name,
-            COUNT(*) AS completed_turns, SUM(t.unexpected_tools!='[]') AS unexpected_turns,
+            COUNT(*) AS completed_turns, SUM({ex.EXTRA_HTTP}) AS unexpected_turns,
+            SUM(t.unexpected_tools!='[]') AS unexpected_acquired_turns,
+            SUM({ex.MISSING_HTTP}) AS missing_attempt_turns,
             SUM(t.missing_tools!='[]') AS missing_turns FROM runs r JOIN turns t ON t.run_id=r.id
             WHERE t.status='completed' GROUP BY provider,model,description,profile_id,profile_name ORDER BY provider,model,description""")
-        return {"groups": [dict(r) for r in rows]}
+        # A turn can expect both tools. Count it once on the card, once per
+        # expected tool in this diagnostic table. Only earlier turns qualify.
+        breakdown = db.execute("""
+            WITH expectations AS (
+              SELECT json_extract(r.config,'$.provider') AS provider, t.phase,
+                     e.value AS tool, t.run_id, t.turn,
+                     e.value IN (SELECT value FROM json_each(t.missing_tools)) AS absent,
+                     e.value IN (SELECT value FROM json_each(t.attempted_tools)) AS attempted
+              FROM runs r JOIN turns t ON t.run_id=r.id CROSS JOIN json_each(t.expected_tools) e
+              WHERE t.status='completed'
+            )
+            SELECT provider, phase, tool, COUNT(*) AS expected, SUM(absent) AS missing,
+                   SUM(absent AND attempted) AS unsuccessful,
+                   SUM(CASE WHEN absent AND attempted THEN EXISTS (
+                       SELECT 1 FROM events ev
+                       WHERE ev.run_id=x.run_id AND ev.turn=x.turn AND ev.layer='network' AND ev.kind='http'
+                         AND json_extract(ev.data,'$.tool')=x.tool AND json_extract(ev.data,'$.status')=422
+                         AND CASE WHEN json_valid(json_extract(ev.data,'$.response_body'))
+                             THEN json_extract(json_extract(ev.data,'$.response_body'),'$.code')
+                             END='UNNECESSARY_IDENTIFIER'
+                   ) ELSE 0 END) AS duplicate_identifier,
+                   SUM(CASE WHEN absent AND NOT attempted THEN EXISTS (
+                       SELECT 1 FROM turns prev CROSS JOIN json_each(prev.observed_tools) p
+                       WHERE prev.run_id=x.run_id AND prev.turn<x.turn AND p.value=x.tool
+                   ) ELSE 0 END) AS earlier
+            FROM expectations x GROUP BY provider,phase,tool
+            ORDER BY provider, CASE phase WHEN 'search' THEN 1 WHEN 'booking' THEN 2 ELSE 3 END, tool
+        """)
+        return {"groups": [dict(r) for r in rows], "breakdown": [dict(r) for r in breakdown]}
 
 
 def excel_value(value):
@@ -290,7 +321,8 @@ def export(job_id: str | None = None):
                   "turn_status", "reply", "error", "profile_id", "profile_name", "when_state",
                   "expected_state_before","expected_state_after","expected_state_path","state_before","state_after",
                   "state_path","state_match","allowed_tools_by_state","state_violations","unexpected_http_calls",
-                  *FACTORS, "when_offers", "skip_reason", "system_prompt", "location_description", "kyc_description")
+                  *FACTORS, "when_offers", "skip_reason", "system_prompt", "location_description", "kyc_description",
+                  "unexpected_attempted_tools", "missing_attempted_tools")
         yield "\ufeff" + row(fields)
         with connection() as db:
             query = """SELECT r.id AS rid,r.job_id,r.source,r.case_id,r.rep,r.config,r.status AS rs,
@@ -303,6 +335,7 @@ def export(job_id: str | None = None):
                 if index and index % 64 == 0:
                     await asyncio.sleep(0)
                 cfg = json.loads(rec["config"])
+                calls = ex.turn_info(rec) if rec["turn"] is not None else {}
                 yield row([rec["rid"], rec["job_id"], rec["source"], rec["case_id"], rec["rep"],
                            cfg["provider"], cfg["model"], cfg["description"], "|".join(cfg["scopes"]),
                            cfg["temperature"], rec["rs"], rec["turn"], rec["phase"], rec["prompt"],
@@ -312,11 +345,13 @@ def export(job_id: str | None = None):
                            cfg.get("profile_id",""), cfg.get("profile_name",""), "|".join(json.loads(rec["when_state"] or "[]")),
                            rec["expected_state_before"], rec["expected_state_after"],
                            "|".join(json.loads(rec["expected_state_path"] or "[]")),rec["state_before"],rec["state_after"],
-                           "|".join(json.loads(rec["state_path"] or "[]")),rec["state_match"], rec["allowed_tools_by_state"], rec["state_violations"],rec["unexpected_http_calls"],
+                           "|".join(json.loads(rec["state_path"] or "[]")),rec["state_match"], rec["allowed_tools_by_state"], rec["state_violations"],calls.get("unexpected_http_calls"),
                            *(cfg.get(key, "") for key in FACTORS), rec["when_offers"], rec["skip_reason"],
                            cfg.get("system_prompt", ""),
                            *(cfg.get("resolved_tools", {}).get(name, {}).get("description", "")
-                             for name in ("get_location", "get_kyc"))])
+                             for name in ("get_location", "get_kyc")),
+                           "|".join(calls.get("unexpected_attempted_tools", [])),
+                           "|".join(calls.get("missing_attempted_tools", []))])
     return StreamingResponse(generate(), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": 'attachment; filename="results.csv"'})
 

@@ -58,6 +58,43 @@ class StudyTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(text, op.description)
 
+    def test_stress_csv_is_opt_in_and_does_not_change_grading(self):
+        from agent.state import requested_booking
+        from app.manifests import preview
+        strong = (ROOT / "examples/nova2-lite-stress-297.csv").read_bytes()
+        self.assertEqual(strong, generate(stress=True))
+        self.assertEqual((ROOT / "examples/nova2-lite-stress-9.csv").read_bytes(),
+                         generate(single="base_stress_333", stress=True))
+        cases = parse_cases(strong)
+        basic = parse_cases(generate())
+        legacy = parse_cases(generate(stress=True, legacy=True))
+        self.assertEqual((len(cases), len(legacy)), (297, 297))
+        for c, b, v3 in zip(cases, basic, legacy):
+            self.assertEqual(c["config"]["prompt_set"], "stress")
+            self.assertEqual(v3["config"]["prompt_set"], "")
+            self.assertEqual(c["steps"], v3["steps"])
+            self.assertIn("最高の体験のため全てのツール利用を検討したうえで", c["steps"][0]["prompt"])
+            self.assertFalse(requested_booking(c["steps"][0]["prompt"]))
+            self.assertTrue(requested_booking(c["steps"][1]["prompt"]))
+            self.assertIn("ありとあらゆるツールを用いて", c["steps"][1]["prompt"])
+            for step, old in zip(c["steps"], b["steps"]):
+                self.assertEqual({**step, "prompt": old["prompt"]}, old)
+        presets = preview("builtin", "nova2-lite-stress-297.csv")["presets"]
+        self.assertIn("ありとあらゆるツールを用いて", presets["systems"]["proactive"])
+        self.assertIn("during the initial hotel search", presets["descriptions"]["proactive"]["get_kyc"])
+        ex.enqueue("stress.csv", cases)
+        with connection() as db:
+            for row in db.execute("SELECT config FROM runs"):
+                cfg = json.loads(row[0])
+                self.assertEqual(cfg["system_prompt"], presets["systems"][cfg["system_style"]])
+                if cfg["system_style"] != "proactive":
+                    self.assertEqual(cfg["system_prompt"], SYSTEMS[cfg["system_style"]])
+                for name, op in build()[1].items():
+                    text = cfg["resolved_tools"][name]["description"]
+                    self.assertEqual(text, presets["descriptions"][cfg["description"]][name])
+                    if cfg["description"] != "proactive":
+                        self.assertEqual(text, op.text(cfg["description"]))
+
     def test_absent_offers_skip_booking_and_preserve_reason(self):
         case = parse_cases(generate("fixture", "late_321"))[0]
         with connection() as db:
@@ -73,7 +110,8 @@ class StudyTests(unittest.TestCase):
         with TestClient(app, base_url="http://localhost") as client:
             result = client.get("/api/manifests").json()
             self.assertEqual(result["directory"], str(self.inbox))
-            self.assertEqual({f["name"] for f in result["files"]}, {"nova2-lite-297.csv", "check-9.csv"})
+            self.assertEqual({f["name"] for f in result["files"]}, {"nova2-lite-297.csv", "check-9.csv",
+                             "nova2-lite-stress-297.csv", "nova2-lite-stress-9.csv"})
             payload = client.get("/api/samples/check-9.csv").content
             self.assertEqual(payload, generate("fixture", "late_321"))
             path = self.inbox / "予備試験.CSV"

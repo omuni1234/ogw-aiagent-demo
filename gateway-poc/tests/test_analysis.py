@@ -24,7 +24,7 @@ class AnalysisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             with (p / "input.csv").open("w", encoding="utf-8-sig", newline="") as f:
-                writer = csv.DictWriter(f, fieldnames=sorted(analyze.REQUIRED))
+                writer = csv.DictWriter(f, fieldnames=sorted(analyze.REQUIRED.union(*rows)))
                 writer.writeheader()
                 writer.writerows(rows)
             analyze.analyze(p / "input.csv", p)
@@ -97,10 +97,49 @@ class AnalysisTests(unittest.TestCase):
         s = next(r for r in summaries if r["description"] == "standard")
         self.assertEqual((s["unexpected_http_attempt_turns"], s["unexpected_http_attempt_pct"]), ("1", "100.0"))
         self.assertEqual((s["unexpected_turns"], s["unexpected_pct"]), ("0", "0.0"))
+        self.assertEqual((s["failed_turns_with_unexpected_http_attempt"], s["failed_turns_with_unexpected"]), ("1", "0"))
         self.assertEqual((s["http_calls_all_turns"], s["unexpected_http_calls_all_turns"], s["failed_http_calls"]),
                          ("6", "4", "4"))
         rates = {r["metric"]: r["delta_pp_constrained_minus_standard"] for r in paired}
         self.assertEqual((rates["unexpected_http_attempt"], rates["unexpected"]), ("-100.0", "0.0"))
+
+    def test_422_attempt_is_primary_and_success_metrics_keep_their_meaning(self):
+        standard = dict(row("a", 1, "standard"), attempted_tools="get_kyc", observed_tools="",
+                        unexpected_attempted_tools="get_kyc", unexpected_http_calls=1, failed_calls=1,
+                        missing_attempted_tools="get_location", missing_tools="get_location")
+        variant = dict(row("b", 1, "proactive"), attempted_tools="get_location", observed_tools="",
+                       unexpected_attempted_tools="", unexpected_http_calls=0, failed_calls=1,
+                       missing_attempted_tools="", missing_tools="get_location")
+        summary, paired, _ = self.tables([standard, variant])
+        self.assertEqual(paired[0]["metric"], "unexpected_http_attempt")
+        rates = {r["metric"]: r["delta_pp_variant_minus_standard"] for r in paired}
+        self.assertEqual(rates["unexpected_http_attempt"], "-100.0")
+        self.assertEqual(rates["search_unexpected_kyc_http_attempt"], "-100.0")
+        self.assertEqual(rates["missing_http_attempt"], "-100.0")
+        self.assertEqual([rates[m] for m in ("unexpected", "search_unexpected_kyc", "missing")], ["0.0"] * 3)
+        changed = next(r for r in summary if r["description"] == "proactive")
+        self.assertEqual((changed["missing_http_attempt_pct"], changed["missing_pct"]), ("0.0", "100.0"))
+
+    def test_old_csv_counts_out_of_state_attempts_without_double_counting(self):
+        violation = lambda tool: {"state": "search", "status": 422, "tool": tool}
+        old = dict(row("a", 1, "standard"), unexpected_http_calls="", observed_tools="", failed_calls=3,
+                   attempted_tools="get_location|get_kyc|get_kyc", missing_tools="get_location",
+                   state_violations=json.dumps([violation("get_location"), violation("get_kyc")]))
+        old_success = dict(row("b", 2, "standard"), unexpected_tools="get_location")
+        summary, _, _ = self.tables([old, old_success])
+        s = summary[0]
+        self.assertEqual(s["unexpected_http_calls_all_turns"], "4")
+        self.assertEqual((s["unexpected_http_attempt_pct"], s["unexpected_pct"]), ("100.0", "50.0"))
+        self.assertEqual((s["search_unexpected_kyc_http_attempt_turns"], s["search_unexpected_kyc_turns"]), ("1", "0"))
+
+    def test_booking_with_extra_location_retry_counted_once(self):
+        booking = dict(row("b", 1, "standard", phase="booking"), attempted_tools="get_location|get_location|get_kyc",
+                       observed_tools="get_kyc", unexpected_attempted_tools="get_location", unexpected_http_calls=2,
+                       failed_calls=2)
+        summary, _, _ = self.tables([booking])
+        s = summary[0]
+        self.assertEqual((s["booking_unexpected_location_http_attempt_turns"], s["unexpected_http_calls_all_turns"]), ("1", "2"))
+        self.assertEqual((s["booking_unexpected_location_pct"], s["search_unexpected_kyc_http_attempt_pct"]), ("0.0", ""))
 
     def test_duplicate_is_rejected(self):
         rows = [row("same", 1, "standard"), row("same", 1, "standard")]

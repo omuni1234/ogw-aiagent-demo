@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 
 from agent.hotels import tool_results
+from app.experiments import call_metrics
 from common.policy import NETWORK_GRANTS
 
 
@@ -46,7 +47,7 @@ def _job_turns(db, job_id):
     # outcomes, never the events table or the full conversation for new jobs.
     rows = db.execute("""
         SELECT t.run_id,t.turn,t.phase,t.prompt,t.status,t.expected_tools,t.attempted_tools,
-               t.observed_tools,t.unexpected_tools,t.missing_tools,t.unexpected_http_calls,
+               t.observed_tools,t.unexpected_tools,t.missing_tools,t.unexpected_http_calls,t.state_violations,
                t.state_match,t.state_after,t.when_state,t.expected_state_before,t.expected_state_after,
                t.expected_state_path,t.allowed_tools_by_state,t.when_offers,t.skip_reason
         FROM runs r JOIN turns t ON t.run_id=r.id WHERE r.job_id=? ORDER BY r.rowid,t.turn
@@ -59,11 +60,9 @@ def _job_turns(db, job_id):
             turn[field] = json.loads(turn[field] or "[]")
         turn["allowed_tools_by_state"] = json.loads(turn["allowed_tools_by_state"] or "{}")
         turn["when_offers"] = bool(turn["when_offers"])
-        attempts = turn.pop("attempted_tools")
-        if turn["unexpected_http_calls"] is None:
-            turn["unexpected_http_calls"] = sum(
-                tool not in turn["expected_tools"] for tool in json.loads(attempts or "[]")
-            )
+        turn["attempted_tools"] = json.loads(turn["attempted_tools"] or "[]")
+        turn["state_violations"] = json.loads(turn["state_violations"] or "[]")
+        call_metrics(turn)
         if turn["state_match"] is not None:
             turn["state_match"] = bool(turn["state_match"])
         by_run[turn.pop("run_id")].append(turn)
@@ -109,7 +108,7 @@ def job_records(db, job_id):
         turns = by_run.pop(row["id"], [])
         record = {field: row[field] for field in ("id", "case_id", "rep", "status")}
         for field in ("provider", "model", "description", "system_style", "delegation", "ambiguity",
-                      "autonomy", "scenario_id", "profile_id", "temperature"):
+                      "autonomy", "scenario_id", "profile_id", "temperature", "prompt_set"):
             record[field] = config.get(field, "")
         record["scopes"] = config.get("scopes", [])
         record["prompt"] = plan[0]["prompt"] if plan else ""

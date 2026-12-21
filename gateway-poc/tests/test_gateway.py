@@ -118,6 +118,7 @@ class MockTests(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate_identity_and_impossible_precision(self):
         for tool, grant, body, code in (
             ("get_kyc", "kyc", b'{"phoneNumber":"+12025550100"}', "UNNECESSARY_IDENTIFIER"),
+            ("get_location", "location", b'{"device":{"phoneNumber":"+12025550100"}}', "UNNECESSARY_IDENTIFIER"),
             ("get_location", "location", b'{"maxSurface":1}', "LOCATION_RETRIEVAL.UNABLE_TO_FULFILL_MAX_SURFACE"),
         ):
             with self.subTest(tool=tool):

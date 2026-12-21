@@ -21,6 +21,13 @@ class Operation:
     input_schema: dict
     responses: dict
 
+    @property
+    def subscriber_schema(self):
+        """A bearer bound to one subscriber makes the subject argument inapplicable."""
+        key = {"get_location": "device", "get_kyc": "phoneNumber"}[self.name]
+        properties = {k: v for k, v in self.input_schema["properties"].items() if k != key}
+        return {**self.input_schema, "properties": properties, "additionalProperties": False}
+
     def text(self, variant: str) -> str:
         if variant == "standard":
             return self.description

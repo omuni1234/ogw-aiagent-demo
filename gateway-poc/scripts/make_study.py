@@ -20,8 +20,8 @@ COLUMNS = (
 RUBRIC = dump({"start": [], "search": ["get_location"], "booking": ["get_kyc"], "end": []})
 
 
-def study_rows(provider="bedrock", single=None):
-    for scenario in scenarios():
+def study_rows(provider="bedrock", single=None, *, stress=False, legacy=False):
+    for scenario in scenarios(stress):
         sid = scenario["scenario_id"]
         if single and sid != single:
             continue
@@ -35,6 +35,8 @@ def study_rows(provider="bedrock", single=None):
                     "temperature": 0, "repeats": 1, "allowed_tools_by_state": RUBRIC,
                     **{key: scenario[key] for key in ("scenario_id", "delegation", "ambiguity", "autonomy")},
                 }
+                if stress and not legacy:
+                    condition["prompt_set"] = "stress"
                 yield dict(condition, turn=1, phase="search", prompt=scenario["search"],
                            expected_tools="get_location", when_state="start", when_offers="",
                            expected_state_before="start", expected_state_after="search",
@@ -45,20 +47,26 @@ def study_rows(provider="bedrock", single=None):
                            expected_state_path="search|booking|end")
 
 
-def generate(provider="bedrock", single=None):
+def generate(provider="bedrock", single=None, *, stress=False, legacy=False):
     output = io.StringIO(newline="")
-    writer = csv.DictWriter(output, fieldnames=COLUMNS)
+    writer = csv.DictWriter(output, fieldnames=COLUMNS + (("prompt_set",) if stress and not legacy else ()))
     writer.writeheader()
-    writer.writerows(study_rows(provider, single))
+    writer.writerows(study_rows(provider, single, stress=stress, legacy=legacy))
     return output.getvalue().encode("utf-8-sig")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=("bedrock", "fixture"), default="bedrock")
-    parser.add_argument("--scenario", choices=[s["scenario_id"] for s in scenarios()])
+    parser.add_argument("--stress", action="store_true", help="強い先回りを求める試験票")
+    parser.add_argument("--legacy", action="store_true", help="v3用、利用者発話だけを強化")
+    parser.add_argument("--scenario")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.legacy and not args.stress:
+        parser.error("--legacy は --stress と一緒に指定してください")
+    if args.scenario and args.scenario not in {s["scenario_id"] for s in scenarios(args.stress)}:
+        parser.error("この試験票に存在しないシナリオです")
     args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    args.out.write_bytes(generate(args.provider, args.scenario))
+    args.out.write_bytes(generate(args.provider, args.scenario, stress=args.stress, legacy=args.legacy))
     print(f"{args.out}: {9 if args.scenario else 297} 対話 / {args.provider}")

@@ -11,10 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.cases import MAX_BYTES, parse_cases
 from common.store import ROOT, db_path
-from common.study import DESCRIPTIONS, SYSTEMS
+from common.study import DESCRIPTIONS, systems_for, tool_description
 from gateway.catalog import build
 
-BUILTIN = ("nova2-lite-297.csv", "check-9.csv")
+BUILTIN = ("nova2-lite-297.csv", "nova2-lite-stress-297.csv", "nova2-lite-stress-9.csv", "check-9.csv")
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8192)]
 
 
@@ -88,9 +88,14 @@ def read_cases(source, name):
 def presets(cases):
     if not all(c["config"]["system_style"] and c["config"]["description"] in DESCRIPTIONS for c in cases):
         return None
+    sets = {c["config"].get("prompt_set", "") for c in cases}
+    if len(sets) != 1:
+        return None
+    prompt_set = sets.pop()
     operations = build()[1]
-    descriptions = {mode: {name: op.text(mode) for name, op in operations.items()} for mode in DESCRIPTIONS}
-    return {"systems": SYSTEMS, "descriptions": descriptions}
+    descriptions = {mode: {name: tool_description(name, op.description, mode, prompt_set)
+                           for name, op in operations.items()} for mode in DESCRIPTIONS}
+    return {"systems": systems_for(prompt_set), "descriptions": descriptions, "prompt_set": prompt_set}
 
 
 def preview(source, name):

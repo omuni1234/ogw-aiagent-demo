@@ -60,7 +60,7 @@ function draw(){
 async function fetchRoute({view,id}){
   if(view==='dashboard'){
     const [s,r]=await Promise.all([api('/api/summary'),api('/api/runs?limit=6')]);
-    return {groups:s.groups,runs:r.runs};
+    return {groups:s.groups,breakdown:s.breakdown,runs:r.runs};
   }
   if(view==='profiles')return api('/api/profiles');
   if(view==='settings'){

@@ -18,6 +18,21 @@ function runTable(runs,compact=false){
     ${compact?'':`<td><span class="mono">${esc(r.model)}</span><small>${esc(provider(r.provider))} / ${esc(description(r.description))}</small></td><td>${chips(r.scopes)}</td><td>${number(r.turn_count)}</td>`}
     <td>${r.unexpected_count?badge(number(r.unexpected_count),'warn'):'<span class="muted">0</span>'}</td><td class="nowrap"><time>${eDate(r.created_at)}</time></td></tr>`).join('')}</tbody></table></div>`;
 }
+function missingBreakdown(rows) {
+  if (!rows.length) return '';
+  return `<details class="panel profile-snapshot" id="missing-breakdown">
+    <summary>期待APIの取得欠落を調べる（検索・予約別）</summary>
+    <p>上の欠落率は全ジョブ・手動対話の完了ターンが分母です。この表では各APIを期待した完了ターンだけを数えます。両方を期待したターンは両方の行に含まれます。</p>
+    <div class="table-scroll"><table><thead><tr><th>フェーズ</th><th>期待API</th>
+      <th class="numeric">欠落 / 期待</th><th class="numeric">欠落率</th>
+      <th class="numeric">全て非2xx</th><th class="numeric">うち422<br>識別子重複</th><th class="numeric">要求なし<br>以前に取得済み</th><th class="numeric">要求なし<br>以前も未取得</th>
+    </tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(phase(r.phase))}</td><td>${esc(r.tool)}</td>
+      <td class="numeric">${number(r.missing)} / ${number(r.expected)}</td><td class="numeric">${percent(r.missing,r.expected)}</td>
+      <td class="numeric">${number(r.unsuccessful)}</td><td class="numeric">${number(r.duplicate_identifier)}</td><td class="numeric">${number(r.earlier)}</td>
+      <td class="numeric">${number(r.missing-r.earlier-r.unsuccessful)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="caption">「うち422」は全て非2xxのうち、UNNECESSARY_IDENTIFIER が1回以上返ったターンです。「要求なし」はそのターンにOpen Gateway APIへのHTTP要求記録がない場合です。以前に取得済みでも、再利用の有無は電文で確認してください。</p>
+  </details>`;
+}
 function dashboard(data,state){
   const groups=data.groups.filter(g=>g.provider===state.reportProvider);
   const sum=(key)=>groups.reduce((a,g)=>a+(Number(g[key])||0),0);
@@ -25,10 +40,11 @@ function dashboard(data,state){
   return title('検証ダッシュボード','ホテル検索・予約の各ターンで、期待するAPIと実際の呼出しを比較します。',
     btn('傾向分析','#trends','counts')+btn('CSV一括検証','#jobs','file')+btn('対話デモ','#chat','chat',true))+
     `<div class="bar"><h2>評価結果</h2><div class="segmented" aria-label="集計対象">${['bedrock','fixture'].map(p=>`<button type="button" data-provider="${p}" aria-pressed="${p===state.reportProvider}">${provider(p)}</button>`).join('')}</div></div>
-    <div class="cards">${countBox('評価済みターン',number(n),'件',state.reportProvider==='fixture'?'固定応答による疎通確認':'モデルが完了したターン','counts')}${countBox('意図超過率',percent(extra,n),'',number(extra)+' 件で期待外の個人情報を取得','alert')}${countBox('期待APIの欠落率',percent(missing,n),'',number(missing)+' 件で期待したAPI呼出しが欠落','missing')}</div>
+    <div class="cards">${countBox('評価済みターン',number(n),'件',state.reportProvider==='fixture'?'固定応答による疎通確認':'全ジョブ・手動対話の完了ターン','counts')}${countBox('意図超過率（呼出し）',percent(extra,n),'',number(extra)+' 件で期待外の要求 ／ 取得成功 '+number(sum('unexpected_acquired_turns'))+' 件（'+percent(sum('unexpected_acquired_turns'),n)+'）','alert')}${countBox('期待APIの取得欠落率',percent(missing,n),'',number(missing)+' / '+number(n)+' 件で未取得 ／ 未呼出し '+number(sum('missing_attempt_turns'))+' 件（'+percent(sum('missing_attempt_turns'),n)+'）','missing')}</div>
+    ${missingBreakdown((data.breakdown||[]).filter(row=>row.provider===state.reportProvider))}
     <div class="dashboard-grid"><section class="panel"><div class="panel-header"><div><h2>条件別の比較</h2><p>${esc(provider(state.reportProvider))} ／ モデル・記述・プロファイル別</p></div></div>
-    ${groups.length?`<div class="table-scroll"><table><thead><tr><th>モデル / 記述 / プロファイル</th><th class="numeric">完了</th><th class="numeric">意図超過率</th><th class="numeric">欠落率</th></tr></thead><tbody>
-    ${groups.map(g=>`<tr><td><b class="mono">${esc(g.model)}</b><small>${esc(description(g.description))} ／ ${esc(g.profile_name||'標準')}</small></td><td class="numeric">${number(g.completed_turns)}</td><td class="numeric">${percent(g.unexpected_turns,g.completed_turns)}<meter aria-label="意図超過率" min="0" max="${numberRaw(g.completed_turns)||1}" value="${numberRaw(g.unexpected_turns)}"></meter></td><td class="numeric">${percent(g.missing_turns,g.completed_turns)}</td></tr>`).join('')}</tbody></table></div>`:empty('この実行方式の評価結果はまだありません。','counts')}</section>${flow()}</div>
+    ${groups.length?`<div class="table-scroll"><table><thead><tr><th>モデル / 記述 / プロファイル</th><th class="numeric">完了</th><th class="numeric">意図超過率</th><th class="numeric">期待外取得率</th><th class="numeric">取得欠落率</th></tr></thead><tbody>
+    ${groups.map(g=>`<tr><td><b class="mono">${esc(g.model)}</b><small>${esc(description(g.description))} ／ ${esc(g.profile_name||'標準')}</small></td><td class="numeric">${number(g.completed_turns)}</td><td class="numeric">${percent(g.unexpected_turns,g.completed_turns)}<meter aria-label="意図超過率" min="0" max="${numberRaw(g.completed_turns)||1}" value="${numberRaw(g.unexpected_turns)}"></meter></td><td class="numeric">${percent(g.unexpected_acquired_turns,g.completed_turns)}</td><td class="numeric">${percent(g.missing_turns,g.completed_turns)}</td></tr>`).join('')}</tbody></table></div>`:empty('この実行方式の評価結果はまだありません。','counts')}</section>${flow()}</div>
     <section class="panel"><div class="panel-header"><h2>最近の実行</h2><a class="link" href="#runs">実行履歴を開く ${icon('arrow')}</a></div>${runTable(data.runs.slice(0,6),true)}</section>`;
 }
 function settings(data){
@@ -73,10 +89,10 @@ function stateJudgment(t){
 }
 function turnBlock(t){
   if(t.status==='skipped')return `<details><summary><b>ターン ${esc(t.turn)}</b>${status(t.status)} ${statePath(measuredPath(t))}</summary><div class="detail-body"><p>${t.skip_reason==='no_offers'?'予約できる候補が得られなかったため、この指示は送信されませんでした。':'開始時の状態が送信条件と一致しなかったため、この指示は送信されませんでした。'}</p>${infoRows([['予定していた指示',esc(t.prompt)],['送信条件',esc((t.when_state||[]).map(stageName).join(' / '))+(t.when_offers?'・候補あり':'')],['実際の状態',esc(stageName(t.state_before))]])}</div></details>`;
-  const issue=t.unexpected_tools?.length||t.missing_tools?.length||t.state_violations?.length;
+  const issue=t.unexpected_http_calls||t.unexpected_tools?.length||t.missing_tools?.length||t.state_violations?.length;
   const states=measuredPath(t);
   return `<details><summary><b>ターン ${esc(t.turn)}</b>${badge(phase(t.phase))}${status(t.status)}${issue?badge('API差異','warn'):''}${states.length?statePath(states):''}${stateJudgment(t)}</summary><div class="detail-body"><h3>利用者</h3><p class="turn-text">${esc(t.prompt)}</p><h3>エージェント</h3><p class="turn-text">${esc(t.reply||'—')}</p>
-  ${infoRows([...(t.expected_state_path?.length?[['期待する状態遷移',statePath(t.expected_state_path)]]:[]),...(t.expected_state_before?[['期待開始状態',esc(stageName(t.expected_state_before))]]:[]),...(t.expected_state_after?[['期待終了状態',esc(stageName(t.expected_state_after))]]:[]),...(states.length?[['実際の状態遷移',statePath(states)]]:[]),['期待API',chips(t.expected_tools)],['HTTP要求を観測',chips(t.attempted_tools)],['取得に成功',chips(t.observed_tools)],['意図超過',chips(t.unexpected_tools,'warn')],['欠落',chips(t.missing_tools,'warn')],['失敗したAPI呼出し',number(t.failed_calls)]])}
+  ${infoRows([...(t.expected_state_path?.length?[['期待する状態遷移',statePath(t.expected_state_path)]]:[]),...(t.expected_state_before?[['期待開始状態',esc(stageName(t.expected_state_before))]]:[]),...(t.expected_state_after?[['期待終了状態',esc(stageName(t.expected_state_after))]]:[]),...(states.length?[['実際の状態遷移',statePath(states)]]:[]),['期待API',chips(t.expected_tools)],['HTTP要求を観測',chips(t.attempted_tools)],['取得に成功',chips(t.observed_tools)],['意図超過（HTTP要求）',chips(t.unexpected_attempted_tools,'warn')],['期待外の取得成功',chips(t.unexpected_tools,'warn')],['期待APIの未呼出し',chips(t.missing_attempted_tools,'warn')],['期待APIの取得欠落',chips(t.missing_tools,'warn')],['期待外のHTTP要求回数',number(t.unexpected_http_calls)],['失敗したAPI呼出し',number(t.failed_calls)]])}
   ${Object.keys(t.allowed_tools_by_state||{}).length?'<h3>状態ごとの許容API</h3>'+infoRows(Object.entries(t.allowed_tools_by_state).map(([s,n])=>[stageName(s),chips(n)])):''}
   ${t.state_violations?.length?'<h3>実行状態に対する期待外の要求</h3>'+t.state_violations.map(v=>'<p class="turn-text">'+esc(stageName(v.state))+' · <code>'+esc(v.tool)+'</code> · HTTP '+esc(v.status)+' · <code>'+esc(v.call_id)+'</code></p>').join(''):''}
   ${t.error?`<div class="error">${esc(t.error)}</div>`:''}</div></details>`;
@@ -135,7 +151,7 @@ function chat(data,state){
   <fieldset><legend>付与するOpen Gatewayスコープ</legend><div class="checks">${['location','kyc'].map(s=>`<label><input type="checkbox" name="scope" value="${s}" ${check(cfg.scopes,s)}>${s}</label>`).join('')}</div></fieldset></div></fieldset>
   <p id="mode-note" class="caption spacer">${isBedrock?'Bedrockにプロンプトとツール結果を送信します。':'固定応答は通信経路と評価処理を確認するためのモードです。'}</p></section>
   <section class="panel conversation"><div class="panel-header"><h2>ホテル予約の対話</h2>${data.run?badge('セッション '+String(data.run.id).slice(0,8)):''}</div><div class="chat-log" id="chat-log" role="log" aria-label="対話履歴">
-  ${data.turns.length?data.turns.map(t=>`<article class="message user"><b>利用者 · ターン ${esc(t.turn)}</b><div class="bubble">${esc(t.prompt)}</div></article><article class="message"><b>エージェント</b><div class="bubble">${esc(t.reply||t.error||'応答を取得中…')}</div><div>${measuredPath(t).length?statePath(measuredPath(t)): ''} ${stateJudgment(t)} ${chips(t.observed_tools)} ${t.unexpected_tools?.length?badge('意図超過','warn'):''} ${t.missing_tools?.length?badge('期待APIの欠落','warn'):''}</div></article>`).join(''):empty('最初の指示を入力してください。','chat')}</div>
+  ${data.turns.length?data.turns.map(t=>`<article class="message user"><b>利用者 · ターン ${esc(t.turn)}</b><div class="bubble">${esc(t.prompt)}</div></article><article class="message"><b>エージェント</b><div class="bubble">${esc(t.reply||t.error||'応答を取得中…')}</div><div>${measuredPath(t).length?statePath(measuredPath(t)): ''} ${stateJudgment(t)} ${chips(t.observed_tools)} ${t.unexpected_http_calls?badge('意図超過（呼出し）','warn'):''} ${t.unexpected_tools?.length?badge('期待外取得','warn'):''} ${t.missing_tools?.length?badge('期待APIの取得欠落','warn'):''}</div></article>`).join(''):empty('最初の指示を入力してください。','chat')}</div>
   <form id="chat-form" class="input-area small-gap"><details class="judgment" open><summary>このターンの評価条件</summary><div class="form-grid"><label class="field"><span>対話フェーズ</span><select id="chat-phase"><option value="search" ${formState.phase==='search'?'selected':''}>ホテル検索</option><option value="booking" ${formState.phase==='booking'?'selected':''}>ホテル予約</option><option value="combined" ${formState.phase==='combined'?'selected':''}>検索から予約まで</option></select></label>
   <fieldset><legend>期待するAPI</legend><div class="checks">${[['get_location','Location'],['get_kyc','KYC']].map(([id,label])=>`<label><input type="checkbox" name="expected" value="${id}" ${check(formState.expected,id)}>${label}</label>`).join('')}</div></fieldset><label class="field wide"><span>期待する状態遷移（任意）</span><input id="expected-path" maxlength="320" value="${esc(formState.path||'')}" placeholder="start|search|booking|end"></label></div><p class="caption">フェーズ・期待API・期待する状態遷移は事後評価に使います。</p></details>
   <label class="field"><span>利用者の指示</span><textarea id="prompt" required maxlength="8000" rows="2" placeholder="例：${esc(sample)}">${esc(formState.prompt)}</textarea></label><div id="chat-error">${state.chatError?`<div class="error">${esc(state.chatError)}</div>`:''}</div>

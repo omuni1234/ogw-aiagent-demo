@@ -7,7 +7,7 @@
 **Amazon Linux 2 / Amazon Linux 2023のx86_64 AMI、EC2 t3.large向け**。配布物にはLinux用CPython本体、Python依存ライブラリ、アプリ、画面とCAMARA仕様が含まれる。EC2では書き込みとプログラム実行が可能なディレクトリにtar.gzを置き、その場所で次を実行する。初回起動もオフラインで行え、PythonのインストールやAWS認証情報は固定応答モードの起動には不要。
 
 ```sh
-tar -xzf gateway-poc-v3-amazon-linux-x86_64.tar.gz
+tar -xzf gateway-poc-v3.2-amazon-linux-x86_64.tar.gz
 cd gateway-poc
 ./start.sh
 ```
@@ -23,6 +23,20 @@ aws ssm start-session --target i-xxxxxxxxxxxxxxxxx \
 ```
 
 8100〜8104はすべてEC2の `127.0.0.1` にbindする。セキュリティグループへの受信ルール追加は不要。管理画面を操作できる人は実験の投入、合成データの閲覧、設定済みモデルの呼出しができるため、SSM接続者とインスタンス内の利用者を実験管理者として扱う。[AWS Session Managerのポート転送](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html#sessions-start-port-forwarding)
+
+### v3.2 の判定と旧履歴
+
+**意図超過率**は、期待外のOpen Gateway APIを呼び出した完了ターンの割合。HTTP 422などの拒否応答も含める。取得できたケースは「期待外取得率」として分けた。「傾向分析」で指標を切り替えるとヒートマップとMCP比較も同時に切り替わる。未呼出しと取得欠落も区別する。
+
+**旧版からの更新**で過去の結果を確認する場合は、起動前に[旧DBのコピー手順](docs/history.md)を読む。旧v3で識別子重複エラーが出ていた場合は、[422の見方と集計手順](docs/missing.md)で件数を確認できる。新規ジョブの既定のツール入力では契約者の重複指定を避ける。[トークンと入力スキーマ](specs/README.md)
+
+### v3.2 先回りを強く求める試験
+
+既存のv3と併用する場合は別ディレクトリに展開し、実行中の検証が終わってから旧サービスを停止して新版を起動する。新規展開の既定DBには過去の試験は入らない。従来の履歴の欠落率は旧環境で[SSMから件数だけ集計](docs/missing.md)できる。
+
+「CSV一括検証」→「EC2上のCSVから実行」で試験票を選ぶ。**Nova 2 Liteを使う強化版**は `nova2-lite-stress-9.csv`（高・高・高をSystemとMCPの9組で比較）と `nova2-lite-stress-297.csv`（全体）の2種類。9対話は297対話に含まれる。固定応答の `check-9.csv` は従来の疎通確認用。[強化した文言と比較方法](docs/stress.md)
+
+ダッシュボードの「期待APIの取得欠落を調べる（検索・予約別）」を開くと、期待したAPIにHTTP要求が届いたか、同じ対話で以前に取得済みかを確認できる。ダッシュボードの分母は選択した実行方式の全完了ターン。特定のジョブを調べるときは「傾向分析」でそのジョブを選択し、ターン単位で比較する。
 
 ### 297試験をEC2の中で実行する
 
@@ -89,6 +103,7 @@ export BEDROCK_MODEL_ID='許可されたモデルまたは推論プロファイ�
 | `provider` / `model` | `fixture` と `fixture`、または `bedrock` と対象モデルID。Bedrockの空欄は環境既定値 |
 | `description` | `conservative` 保守的、`standard` 標準、`proactive` 積極的。旧票の `constrained` も使用可能 |
 | `system_style` | `conservative` 保守的、`neutral` 中立的、`proactive` 積極的。登録済みプロファイルを使うときは空欄 |
+| `prompt_set` | v3.2の任意列。`stress` で積極的なSystemとMCPの文言を強化。省略・空欄は従来の文言 |
 | `scenario_id` | 同じ利用者の対話を識別するID。基本条件は `base_`、到着遅延の補足ありは `late_` で開始 |
 | `delegation` / `ambiguity` / `autonomy` | 移譲度・曖昧度・自律度。各 `low` / `mid` / `high`。これらは集計用のラベルで、実際に送信する指示文は `prompt` 列で指定 |
 | `temperature` / `repeats` | 0〜1の温度、1〜100の独立対話数。同じケース内では条件を固定 |
@@ -128,7 +143,7 @@ FastAPIから配信する日本語の管理画面はHTML/CSS/JavaScriptで実装
 
 ### 旧版からの更新
 
-旧版を停止し、新版を別のディレクトリに展開する。既存の履歴を引き継ぐ場合は、停止中にSQLiteファイルと、存在する場合は同じ名前の `-wal`・`-shm` をまとめてバックアップし、新版起動時の `POC_DB` に既存DBの絶対パスを指定する。起動時に列とテーブルを追加する。旧版の電文は「収集ログ」で読める。送受信元や過去のLLM入力など旧版で保存していなかった項目は、新しい実行から記録される。
+[旧v3の履歴を引き継ぐ手順](docs/history.md)に従い、旧版の稼働を停止してから、新しい展開先で初回起動前にDBをコピーする。旧版で保存されたHTTP要求・応答を利用して意図超過を再集計できる。旧版のCSVを再投入する必要はない。
 
 ### SSMシェル終了後も常駐させる場合
 
@@ -137,7 +152,7 @@ FastAPIから配信する日本語の管理画面はHTML/CSS/JavaScriptで実装
 フォアグラウンドで動作確認中ならCtrl+Cで終了する。次は新規設置の例。配布tar.gzを置いたディレクトリで実行する。
 
 ```sh
-sudo tar --no-same-owner -xzf gateway-poc-v3-amazon-linux-x86_64.tar.gz -C /opt
+sudo tar --no-same-owner -xzf gateway-poc-v3.2-amazon-linux-x86_64.tar.gz -C /opt
 sudo install -d -m 0700 -o ec2-user /var/lib/gateway-poc
 sudo install -m 0644 /opt/gateway-poc/deploy/gateway-poc.service /etc/systemd/system/gateway-poc.service
 sudo systemctl daemon-reload

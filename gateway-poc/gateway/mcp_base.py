@@ -55,6 +55,9 @@ class ToolGateway(FastMCP):
         })
         return exposed
 
+    def api_arguments(self, name, arguments, schema, run, turn, details):
+        return arguments
+
     async def call_tool(self, name, arguments):
         run, turn, cfg = self.experiment()
         incoming = getattr(self.get_context().request_context.meta, "pocCallId", None)
@@ -74,12 +77,13 @@ class ToolGateway(FastMCP):
             if error:
                 record(run, turn, self.audit_layer, "validation_error", {**details, "error": error.message})
                 raise ValueError(f"Tool input rejected by the experiment schema: {error.message}")
+        body = self.api_arguments(name, arguments, schema, run, turn, details)
         method, url, token = self.api_route(name, cfg)
         headers = {"authorization": "Bearer " + token, "x-correlator": correlator, "x-poc-run": run,
                    "x-poc-turn": str(turn), "x-poc-call": call}
         try:
             async with self.api_client() as client:
-                response = await client.request(method, url, headers=headers, json=arguments)
+                response = await client.request(method, url, headers=headers, json=body)
         except HTTPError as exc:
             record(run, turn, self.audit_layer, "transport_error", {**details, "error": str(exc)})
             raise RuntimeError("Mock API transport failed") from exc

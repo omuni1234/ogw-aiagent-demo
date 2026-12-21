@@ -12,10 +12,19 @@ from app.cases import MAX_TURNS
 LOG = logging.getLogger(__name__)
 SHUFFLE_SEED = 202612
 TOOL_FIELDS = ("expected_tools", "observed_tools", "attempted_tools", "unexpected_tools", "missing_tools")
-RUN_SELECT = """
+# v3 already stores per-request state violations and 2xx acquisitions separately.
+# Read old runs without rewriting their evidence or replaying a single tool.
+EXTRA_HTTP = """(COALESCE(t.unexpected_http_calls,0)>0 OR t.unexpected_tools!='[]' OR
+    COALESCE(t.state_violations,'[]')!='[]' OR EXISTS (
+        SELECT 1 FROM json_each(t.attempted_tools) a
+        WHERE a.value NOT IN (SELECT value FROM json_each(t.expected_tools))))"""
+MISSING_HTTP = """EXISTS (SELECT 1 FROM json_each(t.expected_tools) e
+    WHERE e.value NOT IN (SELECT value FROM json_each(t.attempted_tools)))"""
+RUN_SELECT = f"""
 SELECT r.id,r.source,r.case_id,r.job_id,r.rep,r.config,r.status,r.created_at,r.error,
        (SELECT COUNT(*) FROM turns t WHERE t.run_id=r.id) AS turn_count,
-       (SELECT COUNT(*) FROM turns t WHERE t.run_id=r.id AND t.unexpected_tools!='[]') AS unexpected_count,
+       (SELECT COUNT(*) FROM turns t WHERE t.run_id=r.id AND {EXTRA_HTTP}) AS unexpected_count,
+       (SELECT COUNT(*) FROM turns t WHERE t.run_id=r.id AND t.unexpected_tools!='[]') AS unexpected_acquired_count,
        (SELECT COUNT(*) FROM turns t WHERE t.run_id=r.id AND t.missing_tools!='[]') AS missing_count
 FROM runs r """
 JOB_SELECT = """
@@ -77,6 +86,21 @@ def job_info(row):
     return j
 
 
+def call_metrics(t):
+    """Expose HTTP attempts separately from the historical successful-tool fields."""
+    attempts, expected = t["attempted_tools"], set(t["expected_tools"])
+    violations = t.get("state_violations") or []
+    extra = (set(attempts) - expected) | {v["tool"] for v in violations} | set(t["unexpected_tools"])
+    if t.get("unexpected_http_calls") is None:
+        # Do not double-count a violation that was also outside the expected set.
+        count = sum(n not in expected for n in attempts) + sum(v["tool"] in expected for v in violations)
+        t["unexpected_http_calls"] = max(count, len(extra))
+    t["unexpected_attempted_tools"] = sorted(extra)
+    t["missing_attempted_tools"] = (sorted(expected - set(attempts))
+                                    if t["status"] in ("completed", "failed") else [])
+    return t
+
+
 def turn_info(row):
     t = dict(row)
     for field in TOOL_FIELDS:
@@ -86,7 +110,7 @@ def turn_info(row):
     t["allowed_tools_by_state"] = json.loads(t["allowed_tools_by_state"] or "{}")
     t["state_violations"] = json.loads(t["state_violations"] or "[]")
     t["state_match"] = None if t["state_match"] is None else bool(t["state_match"])
-    return t
+    return call_metrics(t)
 
 
 def score(db, key, turn, expected):

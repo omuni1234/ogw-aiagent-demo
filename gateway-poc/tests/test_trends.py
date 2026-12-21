@@ -76,6 +76,8 @@ class TrendTests(unittest.TestCase):
         self.assertEqual((early["unexpected_tools"], early["unexpected_http_calls"]), (["get_kyc"], 2))
         denied = rows[conservative]["turns"][1]
         self.assertEqual((denied["unexpected_tools"], denied["unexpected_http_calls"]), ([], 2))
+        self.assertEqual(denied["unexpected_attempted_tools"],["get_location"])
+        self.assertEqual(denied["missing_attempted_tools"],["get_kyc"])
         self.assertEqual(denied["missing_tools"], ["get_kyc"])
         self.assertEqual([row["confirmed"] for row in rows.values()], [False, False, True])
         self.assertEqual(job_records(self.db, "unrelated"), [])

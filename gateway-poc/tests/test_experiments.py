@@ -69,6 +69,72 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(t["unexpected_tools"], ["get_kyc"])
             self.assertEqual(t["attempted_tools"], ["get_location", "get_kyc"])
 
+    def test_summary_missing_by_expected_api(self):
+        from app.server import summary
+        with connection() as db:
+            config = Configuration().model_dump()
+            first = ex.insert_run(db, source="chat", config=config)
+            second = ex.insert_run(db, source="chat", config=config)
+            kyc = '["get_kyc"]'
+            both = '["get_kyc","get_location"]'
+            db.executemany("""INSERT INTO turns(run_id, turn, phase, expected_tools, missing_tools,
+                attempted_tools, observed_tools, status, prompt) VALUES (?,?,?,?,?,?,?,?,'test')""", [
+                (first, 1, "search", "[]", "[]", kyc, kyc, "completed"),
+                (first, 2, "booking", kyc, kyc, "[]", "[]", "completed"),
+                (second, 1, "booking", both, both, "[]", "[]", "completed"),
+                (second, 2, "booking", kyc, kyc, kyc, "[]", "completed"),
+                (second, 3, "booking", kyc, "[]", kyc, kyc, "completed"),
+                (second, 4, "booking", kyc, kyc, "[]", "[]", "skipped"),
+                (second, 5, "booking", kyc, kyc, "[]", "[]", "failed"),
+            ])
+        res = summary()
+        self.assertEqual(res["groups"][0]["completed_turns"], 5)
+        self.assertEqual(res["groups"][0]["missing_turns"], 3)
+        self.assertEqual(res["breakdown"], [
+            dict(provider="fixture", phase="booking", tool="get_kyc", expected=4, missing=3,
+                 unsuccessful=1, earlier=1, duplicate_identifier=0),
+            dict(provider="fixture", phase="booking", tool="get_location", expected=1, missing=1,
+                 unsuccessful=0, earlier=0, duplicate_identifier=0)])
+
+    def test_422_is_a_call_but_not_acquisition_and_retries_count_once(self):
+        from app.server import detail, summary
+        config = Configuration().model_dump()
+        with connection() as db:
+            key = ex.insert_run(db, source="chat", config=config)
+            for n in (1, 2, 3):
+                db.execute("""INSERT INTO turns(run_id,turn,phase,prompt,expected_tools,status)
+                    VALUES (?,?,'search','p','["get_location"]','running')""", (key, n))
+        for turn, calls in enumerate((
+                [("get_kyc",422), ("get_kyc",422), ("get_location",200)],
+                [("get_location",422), ("get_location",422)],
+                [("get_location",422), ("get_location",200)]), 1):
+            for name, status in calls:
+                record(key, turn, "network", "http", {"status":status, "tool":name,
+                       "response_body":'{"code":"UNNECESSARY_IDENTIFIER"}' if status==422 else '{}'})
+            with connection() as db:
+                ex.finish(db, key, turn, ["get_location"], "test", "")
+        result=detail(key)
+        self.assertEqual(result["run"]["unexpected_count"],1)
+        one, two, three = result["turns"]
+        self.assertEqual(one["unexpected_attempted_tools"],["get_kyc"])
+        self.assertEqual(one["unexpected_http_calls"],2)
+        self.assertEqual(one["unexpected_tools"],[])
+        self.assertEqual(two["missing_attempted_tools"],[])
+        self.assertEqual(two["missing_tools"],["get_location"])
+        self.assertEqual(three["missing_tools"],[])
+        stats = summary()
+        group = stats["groups"][0]
+        self.assertEqual((group["unexpected_turns"],group["unexpected_acquired_turns"]), (1,0))
+        self.assertEqual((group["missing_attempt_turns"],group["missing_turns"]), (0,1))
+        self.assertEqual(stats["breakdown"][0]["duplicate_identifier"],1)
+        with TestClient(app,base_url="http://localhost") as client:
+            out = client.get("/api/export/results.csv").content.decode("utf-8-sig")
+        rows=list(csv.DictReader(io.StringIO(out)))
+        self.assertEqual(rows[0]["unexpected_attempted_tools"],"get_kyc")
+        self.assertEqual(rows[0]["unexpected_tools"],"")
+        self.assertEqual(rows[1]["missing_attempted_tools"],"")
+        self.assertEqual(rows[1]["missing_tools"],"get_location")
+
     def test_stop_preserves_claimed_run(self):
         from app.server import job, stop_job
         cases = parse_cases((ROOT / "examples/cases.csv").read_bytes())

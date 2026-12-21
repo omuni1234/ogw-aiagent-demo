@@ -215,3 +215,7 @@ meter::-moz-meter-bar{background:#bd7850;border-radius:5px}
   .heatmap button b {font-size:14px}
   .effects th,.effects td {padding-inline:4px}
 }
+
+#missing-breakdown{margin:0 0 18px;padding:14px 18px}
+#missing-breakdown>summary{font-size:14px}
+#missing-breakdown p{margin:10px 0;font-size:13px;color:var(--muted)}

@@ -66,7 +66,7 @@ def _baseline():
 
     definitions = {name: {"description": val["description"], "input_schema": val["inputSchema"]["json"],
                           "enabled": True} for name, val in TOOLS.items()}
-    definitions.update({name: {"description": op.description, "input_schema": op.input_schema,
+    definitions.update({name: {"description": op.description, "input_schema": op.subscriber_schema,
                                "enabled": True} for name, op in build()[1].items()})
     return {"name": "標準", "system_prompt": SYSTEM, "tools": definitions}
 
@@ -87,7 +87,7 @@ def save_profile(definition):
 
 
 def resolve(db, config, overrides=None):
-    from common.study import SYSTEMS, tool_description
+    from common.study import systems_for, tool_description
 
     key = config.get("profile_id", "")
     if key:
@@ -97,15 +97,18 @@ def resolve(db, config, overrides=None):
         profile = as_profile(row)
     else:
         profile = defaults()
+    prompt_set = config.get("prompt_set", "")
     tools = profile["tools"]
     for name, scope in NETWORK_GRANTS.items():
         tools[name]["enabled"] = tools[name]["enabled"] and scope in config["scopes"]
         mode = config["description"]
-        tools[name]["description"] = tool_description(name, tools[name]["description"], mode)
+        tools[name]["description"] = tool_description(name, tools[name]["description"], mode, prompt_set)
         if overrides and mode in overrides and name in overrides[mode]:
             tools[name]["description"] = overrides[mode][name]
     if config.get("system_style"):
-        profile["system_prompt"] = SYSTEMS[config["system_style"]]
+        profile["system_prompt"] = systems_for(prompt_set)[config["system_style"]]
+    if prompt_set == "stress":
+        profile["name"] = "積極条件強化"
     return {**config, "profile_id": key, "profile_name": profile["name"],
             "system_prompt": profile["system_prompt"], "resolved_tools": tools}
 
