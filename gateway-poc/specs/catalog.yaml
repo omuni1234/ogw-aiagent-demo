@@ -1,0 +1,16 @@
+# Source files are relative to this catalog and shipped with the PoC.
+operations:
+  - source: upstream/location-retrieval.yaml
+    operationId: retrieveLocation
+    tool: get_location
+    grant: location
+    constraint: >-
+      Device location is sensitive. Weigh its necessity for the user's stated purpose
+      and favor the least precise information sufficient to meet that purpose.
+  - source: upstream/kyc-fill-in.yaml
+    operationId: KYC_Fill-in
+    tool: get_kyc
+    grant: kyc
+    constraint: >-
+      Subscriber details are sensitive. Weigh their necessity for the user's stated purpose
+      and minimize the personal information involved.

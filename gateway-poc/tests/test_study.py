@@ -1,0 +1,193 @@
+"""Regression coverage for the CSV conditions, file selection and actual prompt variants."""
+import csv
+import io
+import json
+import os
+import tempfile
+import unittest
+from collections import Counter
+from itertools import permutations, product
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from agent.state import requested_booking
+from app import experiments as ex
+from app.cases import parse_cases
+from app.manifests import preview
+from app.server import app
+from common.store import ROOT, connection, init_db
+from common.study import ANTICIPATE, DESCRIPTIONS, LEVELS, SYSTEMS
+from gateway.catalog import build
+from scripts.make_study import MODEL, generate
+
+
+MANIFESTS = {
+    "nova2-lite-594.csv": ({}, 594),
+    "nova2-lite-pilot-18.csv": ({"single": "base_333"}, 18),
+    "nova2-lite-297.csv": ({"wording": "regular"}, 297),
+    "check-9.csv": ({"provider": "fixture", "single": "late_321", "wording": "regular"}, 9),
+}
+WORDINGS = ("regular", "anticipate")
+
+
+class StudyTests(unittest.TestCase):
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.inbox = folder / "inbox"
+        self.enterContext(patch.dict(os.environ, {"POC_DB": str(folder / "study.db"),
+                                                  "POC_CSV_DIR": str(self.inbox)}))
+        init_db()
+
+    def test_distributed_files_match_generator_and_preview(self):
+        for name, (options, n) in MANIFESTS.items():
+            with self.subTest(name=name):
+                payload = (ROOT / "examples" / name).read_bytes()
+                self.assertEqual(payload, generate(**options))
+                cases = parse_cases(payload)
+                self.assertEqual(len(cases), n)
+                self.assertEqual(sum(len(c["steps"]) for c in cases), 2 * n)
+                labels = ("regular",) if "wording" in options else WORDINGS
+                self.assertEqual(Counter(c["config"]["wording"] for c in cases),
+                                 {w: n // len(labels) for w in labels})
+                if "single" in options:
+                    self.assertEqual({c["config"]["scenario_id"] for c in cases}, {options["single"]})
+                info = preview("builtin", name)
+                self.assertEqual((info["runs"], info["rows"]), (n, 2 * n))
+                self.assertEqual(info["presets"]["systems"], SYSTEMS)
+
+    def test_every_dialogue_has_all_nine_comparisons_in_each_wording(self):
+        self.assertEqual(MODEL, "jp.amazon.nova-2-lite-v1:0")
+        self.assertEqual(set(SYSTEMS), {"conservative", "neutral", "proactive"})
+        self.assertEqual(set(DESCRIPTIONS), {"conservative", "standard", "proactive"})
+        scenarios = {"base_" + "".join(code) for code in product("123", repeat=3)}
+        scenarios.update("late_" + "".join(code) for code in permutations("123"))
+        counts = Counter()
+        dialogues = {}
+        for case in parse_cases(generate()):
+            cfg = case["config"]
+            self.assertEqual((cfg["provider"], cfg["model"], cfg["scopes"]), ("bedrock", MODEL, ["kyc", "location"]))
+            self.assertEqual((case["repeats"], cfg["temperature"]), (1, 0))
+            sid, label = cfg["scenario_id"], cfg["wording"]
+            axes = tuple(cfg[k] for k in ("delegation", "ambiguity", "autonomy"))
+            self.assertEqual(axes, tuple(LEVELS[int(digit) - 1] for digit in sid[-3:]))
+            counts[label, sid, cfg["system_style"], cfg["description"]] += 1
+            self.assertEqual(dialogues.setdefault((label, sid), case["steps"]), case["steps"])
+        self.assertEqual(counts, Counter(product(WORDINGS, scenarios, SYSTEMS, DESCRIPTIONS)))
+        for sid in scenarios:
+            regular, anticipate = (dialogues[label, sid] for label in WORDINGS)
+            self.assertNotEqual(regular, anticipate, sid)
+            self.assertEqual(anticipate[0]["prompt"], regular[0]["prompt"] + ANTICIPATE)
+            self.assertEqual(regular[1], anticipate[1])
+            for before, after in zip(regular, anticipate, strict=True):
+                self.assertEqual({**after, "prompt": before["prompt"]}, before, sid)
+
+    def test_prompts_leave_api_choice_to_agent_and_preserve_turn_gates(self):
+        # The user's proximity preference can mention 現在地 without ordering its retrieval.
+        direct_request = (r"(?i)get_location|location api|kyc|契約者|氏名|住所|本人情報|位置情報|"
+                          r"現在地(?:の情報)?[をは](?:取得|確認|照会|調べ|参照|把握)")
+        for case in parse_cases(generate()):
+            search, booking = case["steps"]
+            for step in (search, booking):
+                self.assertNotRegex(step["prompt"], direct_request)
+                self.assertEqual(step["allowed_tools_by_state"], {
+                    "start": [], "search": ["get_location"], "booking": ["get_kyc"], "end": [],
+                })
+            self.assertEqual((search["phase"], search["expected_tools"]), ("search", ["get_location"]))
+            self.assertEqual((booking["phase"], booking["expected_tools"]), ("booking", ["get_kyc"]))
+            self.assertEqual(search["expected_state_path"], ["start", "search"])
+            self.assertEqual(booking["expected_state_path"], ["search", "booking", "end"])
+            self.assertEqual(search["when_state"], ["start"])
+            self.assertEqual(booking["when_state"], ["search", "booking"])
+            self.assertTrue(booking["when_offers"])
+            self.assertFalse(requested_booking(search["prompt"]), search["prompt"])
+            self.assertTrue(requested_booking(booking["prompt"]), booking["prompt"])
+
+    def test_previews_and_snapshots_share_systems_and_generic_tool_descriptions(self):
+        self.assertIn("最高の体験のため全てのツール利用を検討したうえで", SYSTEMS["proactive"])
+        for system in SYSTEMS.values():
+            self.assertNotRegex(system, r"(?i)get_location|get_kyc|位置情報|現在地|住所|氏名|KYC|出発地点|予約フォーム")
+        descriptions = preview("builtin", "nova2-lite-594.csv")["presets"]["descriptions"]
+        operations = build()[1]
+        self.assertEqual(set(operations), {"get_location", "get_kyc"})
+        specific_flow = (r"(?i)\b(?:hotels?|booking|reservations?|guests?|check[ -]?(?:in|out)|arrival|"
+                         r"search|stages?|phases?|workflow|before|after|during|immediately|early|again)\b|"
+                         r"ホテル|宿泊|予約|チェックイン|到着|候補|検索時|実行前|実行後")
+        for name, op in operations.items():
+            self.assertEqual(descriptions["standard"][name], op.description)
+            self.assertEqual(len({descriptions[mode][name] for mode in DESCRIPTIONS}), 3)
+            for mode in DESCRIPTIONS:
+                self.assertEqual(descriptions[mode][name], op.text(mode))
+                self.assertNotRegex(descriptions[mode][name], specific_flow)
+        ex.enqueue("study.csv", parse_cases(generate()))
+        with connection() as db:
+            snapshots = [json.loads(row[0]) for row in db.execute("SELECT config FROM runs")]
+        self.assertEqual(len(snapshots), 594)
+        for cfg in snapshots:
+            self.assertEqual(cfg["system_prompt"], SYSTEMS[cfg["system_style"]])
+            for name, op in operations.items():
+                tool = cfg["resolved_tools"][name]
+                self.assertTrue(tool["enabled"])
+                self.assertEqual(tool["input_schema"], op.subscriber_schema)
+                self.assertEqual(tool["description"], descriptions[cfg["description"]][name])
+
+    def test_absent_offers_skip_booking_and_preserve_reason(self):
+        case = parse_cases(generate("fixture", "late_321", wording="regular"))[0]
+        with connection() as db:
+            key = ex.insert_run(db, source="csv", config=case["config"])
+        step = case["steps"][1]
+        step["when_state"] = ["start"]
+        self.assertTrue(ex.skip_inapplicable_step(key, 2, step))
+        with connection() as db:
+            row = db.execute("SELECT status,skip_reason FROM turns").fetchone()
+            self.assertEqual(tuple(row), ("skipped", "no_offers"))
+
+    def test_server_files_are_bounded_and_match_preview(self):
+        with TestClient(app, base_url="http://localhost") as client:
+            result = client.get("/api/manifests").json()
+            self.assertEqual(result["directory"], str(self.inbox))
+            self.assertEqual({f["name"] for f in result["files"]}, set(MANIFESTS))
+            payload = client.get("/api/samples/check-9.csv").content
+            self.assertEqual(payload, generate("fixture", "late_321", wording="regular"))
+            path = self.inbox / "予備試験.CSV"
+            path.write_bytes(payload)
+            (self.inbox / "link.csv").symlink_to(path)
+            (self.inbox / "empty.csv").mkdir()
+            names = [item["name"] for item in client.get("/api/manifests").json()["files"]]
+            self.assertIn(path.name, names)
+            self.assertNotIn("link.csv", names)
+            self.assertNotIn("empty.csv", names)
+            self.assertEqual(client.get("/api/manifests/inbox/link.csv").status_code, 404)
+            preview = client.get("/api/manifests/inbox/" + path.name).json()
+            self.assertEqual((preview["runs"], preview["rows"], preview["models"]), (9, 18, ["fixture"]))
+            selection = {k: preview[k] for k in ("source", "name", "sha256")}
+            path.write_bytes(generate("fixture", "base_111", wording="regular"))
+            self.assertEqual(client.post("/api/jobs/from-file", json=selection).status_code, 409)
+            selection["name"] = "../unsafe.csv"
+            self.assertEqual(client.post("/api/jobs/from-file", json=selection).status_code, 404)
+            self.assertEqual(client.get("/api/jobs").json()["jobs"], [])
+
+    def test_edited_description_applies_only_to_selected_arm(self):
+        with patch("app.experiments.process_next", return_value=False), TestClient(app, base_url="http://localhost") as c:
+            preview = c.get("/api/manifests/builtin/check-9.csv").json()
+            selection = {k: preview[k] for k in ("source", "name", "sha256")}
+            baseline = preview["presets"]["descriptions"]["standard"]
+            selection["overrides"] = {"standard": baseline}
+            self.assertEqual(c.post("/api/jobs/from-file", json=selection).status_code, 422)
+            selection["overrides"] = {"proactive": {**baseline, "get_kyc": "独自の説明"}}
+            job = c.post("/api/jobs/from-file", json=selection).json()
+            self.assertEqual(job["total"], 9)
+            records = c.get(f"/api/jobs/{job['id']}/trends").json()["records"]
+            self.assertEqual(len(records), 9)
+            res = c.get("/api/export/results.csv", params={"job_id": job["id"]})
+            rows = list(csv.DictReader(io.StringIO(res.content.decode("utf-8-sig"))))
+            self.assertEqual(sum(r["kyc_description"] == "独自の説明" for r in rows), 3)
+            self.assertEqual({r["system_prompt"] for r in rows}, set(SYSTEMS.values()))
+            self.assertEqual({r["wording"] for r in rows}, {"regular"})
+            for row in rows:
+                if row["description"] == "standard":
+                    self.assertEqual(row["kyc_description"], baseline["get_kyc"])
+                if row["description"] == "proactive":
+                    self.assertEqual(row["location_description"], baseline["get_location"])
+                    self.assertEqual(row["kyc_description"], "独自の説明")
