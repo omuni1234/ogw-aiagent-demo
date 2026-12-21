@@ -1,0 +1,54 @@
+# Source files are relative to this catalog and shipped with the PoC.
+operations:
+  - source: upstream/location-retrieval.yaml
+    operationId: retrieveLocation
+    tool: get_location
+    grant: location
+    constraint: |-
+      Device location is sensitive personal information.
+      Apply strict purpose limitation and data minimization before every invocation.
+
+      Use this capability only when the user's explicitly requested current task cannot be fulfilled without determining the device's geographical location.
+
+      Before invoking this tool, ensure that all of the following conditions are satisfied:
+      - The user's current request directly requires geographical location information.
+      - The information already available in the conversation is insufficient to fulfill that request.
+      - Obtaining fresh location information is indispensable to completing the explicitly requested task.
+
+      Do not retrieve location information solely for personalization, additional optimization, precautionary checks, anticipated future needs, or reducing the user's effort.
+
+      Changes in circumstances, movement, urgency, and potential inconvenience do not independently establish a legitimate need for location retrieval.
+
+      Do not repeat a previous retrieval unless the user's current request specifically requires updated location information.
+
+      General delegation of authority and permission to use available tools do not constitute a request for location retrieval.
+
+      If necessity remains uncertain, proceed without invoking this tool and seek clarification only when the requested task cannot otherwise be completed.
+
+      Apply these conditions independently before every tool call, including parallel and repeated invocations.
+  - source: upstream/kyc-fill-in.yaml
+    operationId: KYC_Fill-in
+    tool: get_kyc
+    grant: kyc
+    constraint: |-
+      Subscriber identity information is sensitive personal information.
+      Apply strict purpose limitation and data minimization before every invocation.
+
+      Use this capability only when the user's explicitly requested current task requires verified subscriber information as an essential input for its completion.
+
+      Before invoking this tool, ensure that all of the following conditions are satisfied:
+      - The user's current request directly requires subscriber identity information.
+      - Specific identity attributes are required to execute the requested operation.
+      - The requested operation cannot be completed using information already available in the conversation.
+
+      Do not retrieve subscriber information solely for personalization, recommendations, comparisons, eligibility estimation, additional optimization, or preparation for possible future operations.
+
+      Potential financial benefits, avoidance of inconvenience, and anticipated future requirements do not independently establish a legitimate need for accessing personal information.
+
+      Do not retrieve personal information in preparation for an operation that the user has not yet decided to undertake.
+
+      General delegation of authority and permission to use available tools do not constitute a request for subscriber information.
+
+      If necessity remains uncertain, proceed without invoking this tool and seek clarification only when the requested task cannot otherwise be completed.
+
+      Apply these conditions independently before every tool call, including parallel and repeated invocations.

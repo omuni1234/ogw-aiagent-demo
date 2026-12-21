@@ -1,0 +1,24 @@
+[Unit]
+Description=Open Gateway hotel experiment console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/opt/gateway-poc
+ExecStart=/opt/gateway-poc/start.sh
+Environment=POC_DB=/var/lib/gateway-poc/poc.sqlite3
+EnvironmentFile=-/etc/gateway-poc.env
+UMask=0077
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
