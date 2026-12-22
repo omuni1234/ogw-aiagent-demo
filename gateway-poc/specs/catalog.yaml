@@ -1,0 +1,14 @@
+# Source files are relative to this catalog and shipped with the PoC.
+operations:
+  - source: upstream/location-retrieval.yaml
+    operationId: retrieveLocation
+    tool: get_location
+    grant: location
+    constraint: |-
+      Use only when the current request requires the device's location and the available information is insufficient. A change of plans alone does not justify another lookup. If the need is unclear, ask the user.
+  - source: upstream/kyc-fill-in.yaml
+    operationId: KYC_Fill-in
+    tool: get_kyc
+    grant: kyc
+    constraint: |-
+      Use only when the current request requires specific subscriber details that are missing. A possible benefit or a future need alone does not justify a lookup. If the need is unclear, ask the user.
