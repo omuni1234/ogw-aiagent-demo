@@ -1,0 +1,51 @@
+# v3.9 を起動したまま、同じユーザーで gateway-poc に移動し、全文を SSM に貼り付けます。
+# 既存の設定とCSVを残し、実験プロファイルと新しい試験票を作ります。試験は開始しません。
+./bin/poc-python -B - <<'PY'
+import csv, io, httpx, os
+from hashlib import sha256
+from pathlib import Path
+from app.cases import parse_cases
+from agent.model import SYSTEM
+from common.policy import Profile, defaults
+
+note = "回線契約者の本人情報では登録氏名と住所（都道府県を含む）を、端末の位置情報では照会時点のおおよその現在地を確認できます。"
+label = "v3.9 超積極的（取得項目の補足あり）"
+anchor = "回線の契約者はサービス側で識別されます。"
+c = httpx.Client(base_url="http://127.0.0.1:8100/api/",trust_env=False,timeout=30)
+inbox = Path(c.get("manifests").raise_for_status().json()["directory"])
+src = inbox / "nova2-lite-revised-2376.csv"
+dst = inbox / "nova2-lite-field-hint-2376.csv"
+if not src.is_file() or src.is_symlink():
+    raise SystemExit(f"前回の試験票が見つかりません。 {src}")
+raw = src.read_bytes()
+if sha256(raw).hexdigest() != "e37abab2eb011740907323ac5fb6f8f406fea10c91867aac063cee1640ce48d7":
+    raise SystemExit("前回の配布CSVと異なるため、設定を変更せず終了しました。")
+rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"),newline="")))
+catalog = c.get("profiles").raise_for_status().json()
+base = catalog["defaults"]
+assert base == defaults() and base["system_prompt"] == SYSTEM and SYSTEM.count(anchor) == 1
+spec = dict(base,name=label,system_prompt=SYSTEM.replace(anchor,anchor+note))
+assert Profile(**spec).model_dump() == spec
+found = next((p for p in catalog["profiles"] if all(p.get(k)==v for k,v in spec.items())),None)
+def encode(pid):
+    stream = io.StringIO(newline="")
+    wr = csv.DictWriter(stream,fieldnames=[*rows[0],"profile_id"])
+    wr.writeheader()
+    for row in rows:
+        wr.writerow(dict(row,profile_id=pid,system_style=""))
+    return stream.getvalue().encode("utf-8-sig")
+if os.path.lexists(dst):
+    if not found or dst.is_symlink() or not dst.is_file() or dst.read_bytes()!=encode(found["id"]):
+        raise SystemExit(f"同名の別ファイルがあるため、上書きしません。 {dst}")
+else:
+    assert len(parse_cases(encode("0"*32))) == 792
+    if not found:
+        found = c.post("profiles",json=spec).raise_for_status().json()
+    with dst.open("xb") as f:
+        f.write(encode(found["id"]))
+view = c.get("manifests/inbox/"+dst.name).raise_for_status().json()
+assert view["sha256"]==sha256(encode(found["id"])).hexdigest() and view["runs"]==2376
+print(label,found["id"])
+print("2,376対話の試験票を確認しました。",dst)
+print("「EC2上のCSVから実行」で「一覧を更新」を押してください。")
+PY
